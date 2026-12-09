@@ -56,6 +56,8 @@ class Brain {
     /** Segundos sem estímulo nem brincadeira; passando de 90 s, o tédio vira curiosidade. */
     var boredSeconds = 0f; private set
     private var grumbleCountdown = 10f
+    /** Quantas vezes foi acordado à força no escuro recentemente (cai pela metade a cada ~1 min). */
+    var forcedWakes = 0f; private set
     private var wasTilted = false
     private var babbleCountdown = 40f
     private var pleaCountdown = 5f
@@ -86,7 +88,8 @@ class Brain {
         if (tilted && !wasTilted) curiosity += min(0.25f, input.tilt * 0.05f)
         wasTilted = tilted
         // Tédio: depois de 90 s sem nada, a curiosidade sobe até ele ir brincar (~3 min no total).
-        if (interacting || mood == Mood.CURIOUS) boredSeconds = 0f else boredSeconds += dt
+        // Dormindo não fica entediado.
+        if (interacting || mood == Mood.CURIOUS || mood == Mood.SLEEPY) boredSeconds = 0f else boredSeconds += dt
         val bored = boredSeconds > 90f
         if (bored) curiosity += 0.006f * dt
         // Explorar satisfaz: curioso, a curiosidade se esgota (mais devagar se estiver brincando).
@@ -108,7 +111,6 @@ class Brain {
 
         // Medo: sacudidas fortes, ou ser cutucado enquanto dorme.
         if (input.shake > 12f) fear += (input.shake - 12f) / 10f
-        if (wasSleeping && input.pokes > 0) fear += 0.4f
         if (input.wallHit > 0.4f) fear += input.wallHit * 0.5f
         fear -= 0.15f * dt
 
@@ -117,6 +119,7 @@ class Brain {
         if (input.shake > 6f) annoyance += (min(input.shake, 20f) - 6f) * 0.03f * dt
         if (mood == Mood.GRUMPY) annoyance += input.pokes * 0.08f
         annoyance -= (0.015f + 0.2f * input.stroke) * dt
+        forcedWakes *= exp(-dt / 90f)
 
         energy = energy.coerceIn(0f, 1f)
         curiosity = curiosity.coerceIn(0f, 1f)
@@ -129,8 +132,28 @@ class Brain {
         chooseMood(dt)
 
         if (input.turned) events.add(if (input.recentTurns <= 2) PetEvent.TURNED else PetEvent.TURNED_AGAIN)
-        if (wasSleeping && mood != Mood.SLEEPY && mood != Mood.SCARED) events.add(PetEvent.WAKE)
+        if (wasSleeping && mood != Mood.SLEEPY && mood != Mood.SCARED) {
+            events.add(PetEvent.WAKE)
+            onWake(forced = idleSeconds < 2f, stillDark = input.darkness > 0.5f)
+        }
         updateTimers(dt)
+    }
+
+    /**
+     * Acordou sozinho (luz acendeu, descansou): acorda animado.
+     * Acordado à força: a primeira vez só acorda; no escuro, insistir irrita cada vez mais.
+     */
+    private fun onWake(forced: Boolean, stillDark: Boolean) {
+        boredSeconds = 0f
+        curiosity = min(curiosity, 0.3f)
+        if (!forced) {
+            stimulation = maxOf(stimulation, 0.6f)
+            return
+        }
+        if (stillDark) {
+            forcedWakes += 1f
+            if (forcedWakes > 1.5f) annoyance = min(1f, annoyance + 0.2f + 0.2f * (forcedWakes - 1f))
+        }
     }
 
     private fun scoreMoods(input: BrainInput) {
@@ -141,7 +164,8 @@ class Brain {
         scores[Mood.HAPPY.ordinal] = stimulation * (0.55f + 0.6f * affection)
         scores[Mood.CURIOUS.ordinal] = curiosity * 0.6f + 0.4f * input.fingerInterest.coerceAtLeast(0f)
         scores[Mood.SLEEPY.ordinal] = 0.75f * input.darkness + 0.45f * (1f - energy) + 0.15f * night +
-            0.2f * min(idleSeconds / 600f, 1f) - 0.8f * stimulation - (if (input.touching) 0.5f else 0f)
+            0.2f * min(idleSeconds / 600f, 1f) - 0.8f * stimulation - (if (input.touching) 0.5f else 0f) -
+            0.6f * annoyance // irritado demais para dormir
     }
 
     private fun chooseMood(dt: Float) {

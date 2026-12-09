@@ -136,6 +136,9 @@ class Organism(seed: Long = 1L) {
     private val satelliteDriftFreqX = FloatArray(satelliteCount) { 0.05f + random.nextFloat() * 0.08f }
     private val satelliteDriftFreqY = FloatArray(satelliteCount) { 0.05f + random.nextFloat() * 0.08f }
     private val satelliteDriftPhase = FloatArray(satelliteCount) { random.nextFloat() * 6.283f }
+    // Feliz: cada gota pulsa de leve no próprio ritmo.
+    private val satellitePulseFreq = FloatArray(satelliteCount) { 0.9f + random.nextFloat() * 0.6f }
+    private val satellitePulsePhase = FloatArray(satelliteCount) { random.nextFloat() * 6.283f }
     /** 0..1: cresce ao reaparecer, para a gota não surgir do nada. */
     private val satelliteGrowth = FloatArray(satelliteCount) { 1f }
     /** Gota voando depois de arremessada: sem deriva, quica nas bordas. */
@@ -655,7 +658,8 @@ class Organism(seed: Long = 1L) {
         }
 
         for (i in 0 until satelliteCount) {
-            balls.add(satelliteX[i], satelliteY[i], radius * satelliteSize[i] * satelliteGrowth[i] * (1f + 0.15f * breath))
+            val happyPulse = 0.22f * split * sin(time * 2f * PI.toFloat() * satellitePulseFreq[i] + satellitePulsePhase[i])
+            balls.add(satelliteX[i], satelliteY[i], radius * satelliteSize[i] * satelliteGrowth[i] * (1f + 0.15f * breath + happyPulse))
         }
     }
 }

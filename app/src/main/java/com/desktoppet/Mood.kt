@@ -17,9 +17,9 @@ enum class Mood(
     val squash: Float,       // 0 = redondo, 1 = achatado na base (sono)
 ) {
     CALM(0x1FC2E6, 0xC8FCFF, 0x139FE0, 1.00f, 0.22f, 0.050f, 0.22f, 0f, 0f, 0f),
-    HAPPY(0x4FECA0, 0xFFF4A6, 0x7BE65C, 1.10f, 0.55f, 0.060f, 0.24f, 0f, 1f, 0f),
+    HAPPY(0xFAEB4B, 0xFFFDD8, 0xE3D624, 1.10f, 0.55f, 0.060f, 0.24f, 0f, 1f, 0f),
     CURIOUS(0x2EE0D6, 0xEFFFFB, 0x1CC4D0, 1.05f, 0.35f, 0.040f, 0.12f, 0f, 0f, 0f),
-    SCARED(0xFF6326, 0xFFD6A8, 0xFF3A14, 1.05f, 1.60f, 0.030f, 0.30f, 1f, 0f, 0f),
+    SCARED(0x6A1FA8, 0xC9A3F0, 0x4B1280, 1.05f, 1.60f, 0.030f, 0.30f, 1f, 0f, 0f),
     SLEEPY(0x3B2CA0, 0x9686EA, 0x2A1A78, 0.7f, 0.10f, 0.060f, 0.06f, 0f, 0f, 1f),
     // Emburrado: cor provisória; afunda um pouco e respira fundo, bufando.
     GRUMPY(0xA8456A, 0xF0B4C2, 0x6E2445, 0.85f, 0.40f, 0.080f, 0.05f, 0f, 0f, 0.35f),

@@ -151,6 +151,10 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
         private var hourCheckCountdown = 0f
         private var exitRequested = false
         private var pendingWallHit = 0f
+        /** Lado do aparelho que está para baixo (0 retrato, 1/3 de lado, 2 de cabeça para baixo), -1 = ainda não sabe. */
+        private var facing = -1
+        private val turnTimes = ArrayDeque<Float>()
+        private var clock = 0f
         private var playCooldown = 2f
 
         private var logCountdown = 2f
@@ -224,9 +228,9 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             Log.i(SensorHub.TAG, "estado fps=%.0f campo=%.1fms humor=%s curios=%.2f tedio=%.0fs estim=%.2f carinho=%.2f energia=%.2f medo=%.2f irrit=%.2f brincando=%s "
                 .format(fps, renderMillis, brain.mood, brain.curiosity, brain.boredSeconds, brain.stimulation, brain.affection,
                     brain.energy, brain.fear, brain.annoyance, organism.playing) +
-                "lux=%.0f escuro=%.2f bateria=%.0f%% carregando=%s gravidade=(%.2f, %.2f) inclinacao=%.2f sacudidaMax=%.2f"
+                "lux=%.0f escuro=%.2f bateria=%.0f%% carregando=%s gravidade=(%.2f, %.2f) inclinacao=%.2f sacudidaMax=%.2f lado=%d viradas=%d"
                 .format(sensors.lux, darkness, sensors.battery * 100, sensors.charging,
-                    screenGravity[0], screenGravity[1], brainInput.tilt, maxShake))
+                    screenGravity[0], screenGravity[1], brainInput.tilt, maxShake, facing, brainInput.recentTurns))
         }
 
         /** Sons, vibração e estímulos do que aconteceu com o corpo neste quadro. */
@@ -315,6 +319,8 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             tiltBaselineY += (screenGravity[1] - tiltBaselineY) * follow
             brainInput.tilt = hypot(screenGravity[0] - tiltBaselineX, screenGravity[1] - tiltBaselineY)
 
+            detectTurn(dt)
+
             val shake = sensors.takeShakePeak()
             brainInput.shake = shake
             if (shake > 4f) {
@@ -338,6 +344,31 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 hourCheckCountdown = 30f
             }
             brainInput.hourOfDay = hour
+        }
+
+        /**
+         * A tela não gira; o pet percebe a virada pela gravidade. Só conta quando o aparelho está
+         * em pé (não deitado na mesa) e já perto do novo lado, para não oscilar na diagonal.
+         */
+        private fun detectTurn(dt: Float) {
+            clock += dt
+            brainInput.turned = false
+            while (turnTimes.isNotEmpty() && clock - turnTimes.first() > 60f) turnTimes.removeFirst()
+            brainInput.recentTurns = turnTimes.size
+            val gravityX = screenGravity[0]
+            val gravityY = screenGravity[1]
+            if (hypot(gravityX, gravityY) < 2.5f) return
+            val angle = Math.toDegrees(kotlin.math.atan2(-gravityX.toDouble(), gravityY.toDouble())).toFloat()
+            val nearestSide = (((angle / 90f).roundToInt()) % 4 + 4) % 4
+            val offCenter = kotlin.math.abs(angle - Math.round(angle / 90f) * 90f)
+            if (offCenter > 30f) return
+            if (facing == -1) { facing = nearestSide; return }
+            if (nearestSide != facing) {
+                facing = nearestSide
+                turnTimes.addLast(clock)
+                brainInput.turned = true
+                brainInput.recentTurns = turnTimes.size
+            }
         }
 
         private fun readTouch(dt: Float) {
@@ -462,6 +493,8 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                     PetEvent.ENTER_CALM -> Unit
                     PetEvent.ENTER_GRUMPY -> { synth.grumble(); organism.kick(0.3f) }
                     PetEvent.GRUMBLE -> { synth.grumble(); organism.kick(0.25f) }
+                    PetEvent.TURNED -> { synth.whoa(); organism.kick(0.7f) }
+                    PetEvent.TURNED_AGAIN -> { synth.grumble(); haptics.impact(0.5f); organism.kick(0.6f) }
                     PetEvent.WAKE -> { synth.wake(); organism.kick(0.5f) }
                     PetEvent.IDLE_BABBLE -> { synth.babble(); organism.kick(0.4f) }
                     PetEvent.PLEA -> { synth.plea(); haptics.heartbeat() }
@@ -499,7 +532,8 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             lines += Mood.entries.joinToString(" ") { "${it.name.take(4)}=%.2f".format(brain.scores[it.ordinal]) }
             lines += "energia %.2f curios %.2f estim %.2f carinho %.2f medo %.2f irrit %.2f".format(
                 brain.energy, brain.curiosity, brain.stimulation, brain.affection, brain.fear, brain.annoyance)
-            lines += "tédio %.0fs  brincando %s".format(brain.boredSeconds, organism.playing ?: "—")
+            lines += "tédio %.0fs  brincando %s  lado %d  viradas/min %d".format(
+                brain.boredSeconds, organism.playing ?: "—", facing, brainInput.recentTurns)
             lines += "bateria %.0f%% %s  fome=%s".format(
                 sensors.battery * 100, if (sensors.charging) "carregando" else "", brain.hungry)
             lines += "luz %s lux  escuro %.2f".format(if (sensors.lux.isNaN()) "—" else "%.0f".format(sensors.lux), darkness)

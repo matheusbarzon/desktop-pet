@@ -15,15 +15,15 @@
         android:label="@string/app_name"
         android:theme="@style/PetTheme">
 
-        <!-- fullSensor: reage a retrato e paisagem mesmo com a rotação automática desligada.
-             configChanges: a Activity não é recriada ao girar; só a superfície muda de tamanho. -->
+        <!-- Tela travada em retrato: girar o celular não gira a tela; quem percebe a virada é o pet
+             (pelo sensor de gravidade). configChanges evita recriar a Activity em qualquer caso. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation"
             android:launchMode="singleTask"
             android:lockTaskMode="if_whitelisted"
-            android:screenOrientation="fullSensor">
+            android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

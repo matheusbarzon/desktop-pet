@@ -175,6 +175,12 @@ class Synth {
         Voice(980f, 1300f, 0.09f, 0.24f, delay = 0.08f),
     )
 
+    /** Percebeu que o mundo virou: "uou?" subindo e descendo. */
+    fun whoa() = play(
+        Voice(300f, 620f, 0.16f, 0.24f, vibratoHz = 8f, vibratoDepth = 0.02f),
+        Voice(620f, 420f, 0.2f, 0.2f, delay = 0.17f, vibratoHz = 8f, vibratoDepth = 0.03f, release = 0.1f),
+    )
+
     /** Relou no dedo. */
     fun touchBlip() = play(Voice(880f, 990f, 0.06f, 0.16f, attack = 0.004f))
 

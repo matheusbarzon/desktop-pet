@@ -20,12 +20,14 @@ class BrainInput {
     var wallHit = 0f          // 0..1, batida numa borda causada por fora (sacudida/inclinação)
     var catches = 0           // botes que pegaram o alvo neste quadro
     var playing = false       // brincando sozinho
+    var turned = false        // o celular virou de lado/cabeça para baixo neste quadro
+    var recentTurns = 0       // viradas no último minuto (incluindo esta)
     var hourOfDay = 12
 }
 
 enum class PetEvent {
     ENTER_HAPPY, ENTER_CURIOUS, ENTER_SCARED, ENTER_SLEEPY, ENTER_CALM, ENTER_GRUMPY,
-    WAKE, IDLE_BABBLE, PLEA, GRUMBLE,
+    WAKE, IDLE_BABBLE, PLEA, GRUMBLE, TURNED, TURNED_AGAIN,
 }
 
 /**
@@ -74,6 +76,11 @@ class Brain {
 
         // Curiosidade: novidade sobe, tédio prolongado sobe devagar, ser tocado satisfaz.
         if (input.touchStartedAway) curiosity += 0.15f
+        // Virar o celular: as primeiras viradas são novidade; virar toda hora irrita.
+        if (input.turned) {
+            if (input.recentTurns <= 2) curiosity += 0.2f
+            else annoyance += 0.12f * min(input.recentTurns - 2, 4)
+        }
         // Inclinar o aparelho é uma novidade só no instante em que acontece.
         val tilted = input.tilt > 1.5f
         if (tilted && !wasTilted) curiosity += min(0.25f, input.tilt * 0.05f)
@@ -121,6 +128,7 @@ class Brain {
         scoreMoods(input)
         chooseMood(dt)
 
+        if (input.turned) events.add(if (input.recentTurns <= 2) PetEvent.TURNED else PetEvent.TURNED_AGAIN)
         if (wasSleeping && mood != Mood.SLEEPY && mood != Mood.SCARED) events.add(PetEvent.WAKE)
         updateTimers(dt)
     }

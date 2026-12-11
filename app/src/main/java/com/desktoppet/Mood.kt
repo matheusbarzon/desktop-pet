@@ -38,6 +38,8 @@ class Look {
     var split = 0f
     var squash = 0f
     var hunger = 0f          // 0..1, dessatura e escurece quando a bateria está baixa
+    /** Brilho extra relativo vindo de gestos (sonho, espirro); escrito a cada quadro, fora do lerp. */
+    var flicker = 0f
 
     fun snapTo(m: Mood) {
         setRgb(body, m.body); setRgb(core, m.core); setRgb(glow, m.glow)

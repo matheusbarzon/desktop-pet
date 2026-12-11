@@ -23,18 +23,27 @@ class BrainInput {
     var turned = false        // o celular virou de lado/cabeça para baixo neste quadro
     var recentTurns = 0       // viradas no último minuto (incluindo esta)
     var hourOfDay = 12
+    var gulps = 0             // gotas engolidas neste quadro
+    var lightBurst = false    // a luz acendeu de repente neste quadro
+    var spin = 0f             // rad girados nos últimos segundos (giroscópio)
+    var fastTurns = 0         // viradas nos últimos 10 s
+    var waves = 0             // acenos sobre o sensor de proximidade neste quadro
+    var covered = 0f          // segundos com o sensor de proximidade coberto (0 = livre)
+    var faceDown = false      // tela virada para a mesa
 }
 
 enum class PetEvent {
     ENTER_HAPPY, ENTER_CURIOUS, ENTER_SCARED, ENTER_SLEEPY, ENTER_CALM, ENTER_GRUMPY,
     WAKE, IDLE_BABBLE, PLEA, GRUMBLE, TURNED, TURNED_AGAIN,
+    STRETCH, DREAM_MURMUR, HICCUP, HICCUP_CURED, SNEEZE, DIZZY,
+    WAVED, GREETED, HIDDEN, FOUND,
 }
 
 /**
  * Utility AI: variáveis internas contínuas (0..1) que sobem com estímulos e decaem com o tempo.
  * Cada humor tem uma pontuação calculada a partir delas; vence a maior, com histerese.
  */
-class Brain {
+class Brain(private val random: java.util.Random = java.util.Random()) {
     var energy = 0.8f
     var curiosity = 0.4f
     var stimulation = 0.2f
@@ -61,11 +70,36 @@ class Brain {
     private var wasTilted = false
     private var babbleCountdown = 40f
     private var pleaCountdown = 5f
-    private val random = java.util.Random()
+
+    // ---- gestos ----
+    /** Sonhando (só dormindo): o corpo tremeluz e murmura. */
+    var dreaming = false; private set
+    /** Sonho agitado: levou sustos nas últimas horas. */
+    var restlessDream = false; private set
+    private var dreamCountdown = 30f
+    private var dreamTimeLeft = 0f
+    private var murmurCountdown = 0f
+    /** Sustos recentes (decai em ~30 min); deixa o sonho agitado. */
+    var recentFright = 0f; private set
+    var hiccupsLeft = 0; private set
+    private var hiccupCountdown = 0f
+    private var sneezeCooldown = 0f
+    private var sneezeWindow = 0f
+    private var randomSneezeCountdown = 2400f
+    private var stretchLock = 0f
+    private var idleStretchCountdown = 600f
+    /** Segundos de tontura que ainda faltam. */
+    var dizzySeconds = 0f; private set
+    private var dizzyCooldown = 0f
+    /** Escondido atrás da mão (sensor de proximidade coberto). */
+    var hidden = false; private set
+    private var sinceLastWave = 99f
 
     fun update(dt: Float, input: BrainInput) {
         events.clear()
         val wasSleeping = mood == Mood.SLEEPY
+        val previousMood = mood
+        val secondsInPreviousMood = secondsInMood
 
         val interacting = input.touching || input.pokes > 0 || input.shake > 2.5f
         idleSeconds = if (interacting) 0f else idleSeconds + dt
@@ -137,6 +171,151 @@ class Brain {
             onWake(forced = idleSeconds < 2f, stillDark = input.darkness > 0.5f)
         }
         updateTimers(dt)
+        updateGestures(dt, input, previousMood, secondsInPreviousMood)
+    }
+
+    /** Gestos: espreguiçar, sonhar, soluçar, espirrar, ficar tonto e as brincadeiras de proximidade. */
+    private fun updateGestures(dt: Float, input: BrainInput, previousMood: Mood, secondsInPreviousMood: Float) {
+        val asleep = mood == Mood.SLEEPY
+        if (mood == Mood.SCARED && previousMood != Mood.SCARED) recentFright = min(1f, recentFright + 0.5f)
+        recentFright *= exp(-dt / 1800f)
+        stretchLock -= dt
+        sneezeCooldown -= dt
+        dizzyCooldown -= dt
+
+        // Espreguiça também depois de muito tempo parado, calmo.
+        if (mood == Mood.CALM && idleSeconds > 60f) {
+            idleStretchCountdown -= dt
+            if (idleStretchCountdown <= 0f) {
+                stretch()
+                idleStretchCountdown = 480f + random.nextFloat() * 420f
+            }
+        }
+
+        updateDream(dt, asleep)
+        updateHiccups(dt, input, asleep, previousMood, secondsInPreviousMood)
+
+        // Espirro: luz forte de repente (reflexo fótico); de vez em quando, sem motivo.
+        if (input.lightBurst && sneezeCooldown <= 0f && random.nextFloat() < 0.5f) sneezeWindow = 8f
+        if (!asleep) {
+            randomSneezeCountdown -= dt
+            if (randomSneezeCountdown <= 0f) {
+                randomSneezeCountdown = 2400f + random.nextFloat() * 2400f
+                if (sneezeCooldown <= 0f) sneezeWindow = 8f
+            }
+        }
+        if (sneezeWindow > 0f) {
+            sneezeWindow -= dt
+            if (!asleep && mood != Mood.SCARED && !hidden && stretchLock <= 0f) {
+                events.add(PetEvent.SNEEZE)
+                sneezeWindow = 0f
+                sneezeCooldown = 300f
+            }
+        }
+
+        // Tontura: girou o aparelho muito ou virou várias vezes seguidas.
+        if (dizzySeconds > 0f) dizzySeconds -= dt
+        if (!asleep && dizzyCooldown <= 0f && (input.spin > 9f || input.fastTurns >= 3)) {
+            events.add(PetEvent.DIZZY)
+            dizzySeconds = 5f
+            dizzyCooldown = 20f
+        }
+
+        updateProximity(dt, input, asleep)
+    }
+
+    private fun stretch() {
+        events.add(PetEvent.STRETCH)
+        stretchLock = 2.2f
+    }
+
+    private fun updateDream(dt: Float, asleep: Boolean) {
+        if (!asleep) {
+            dreaming = false
+            dreamCountdown = 30f
+            return
+        }
+        if (!dreaming) {
+            if (secondsInMood < 60f) return
+            dreamCountdown -= dt
+            if (dreamCountdown <= 0f) {
+                dreaming = true
+                restlessDream = recentFright > 0.3f
+                dreamTimeLeft = 6f + random.nextFloat() * 6f
+                murmurCountdown = 1f
+            }
+            return
+        }
+        dreamTimeLeft -= dt
+        murmurCountdown -= dt
+        if (murmurCountdown <= 0f) {
+            events.add(PetEvent.DREAM_MURMUR)
+            murmurCountdown = 1.5f + random.nextFloat() * 1.5f
+        }
+        if (dreamTimeLeft <= 0f) {
+            dreaming = false
+            dreamCountdown = 45f + random.nextFloat() * 55f
+        }
+    }
+
+    private fun updateHiccups(dt: Float, input: BrainInput, asleep: Boolean, previousMood: Mood, secondsInPreviousMood: Float) {
+        if (asleep) { hiccupsLeft = 0; return }
+        if (hiccupsLeft > 0) {
+            // Susto cura soluço.
+            if (input.pokes > 0 || input.shake > 6f || input.wallHit > 0.3f || fear > 0.3f) {
+                hiccupsLeft = 0
+                events.add(PetEvent.HICCUP_CURED)
+                return
+            }
+            hiccupCountdown -= dt
+            if (hiccupCountdown <= 0f) {
+                events.add(PetEvent.HICCUP)
+                hiccupsLeft--
+                hiccupCountdown = 1.2f + random.nextFloat() * 1.6f
+            }
+            return
+        }
+        val ateQuickly = input.gulps > 0 && random.nextFloat() < 0.2f
+        val laughedALot = previousMood == Mood.HAPPY && mood != Mood.HAPPY && secondsInPreviousMood > 30f &&
+            random.nextFloat() < 0.3f
+        if (ateQuickly || laughedALot) {
+            hiccupsLeft = 4 + random.nextInt(5)
+            hiccupCountdown = 0.8f
+        }
+    }
+
+    private fun updateProximity(dt: Float, input: BrainInput, asleep: Boolean) {
+        sinceLastWave += dt
+        if (input.waves > 0) {
+            when {
+                asleep -> if (dreaming) events.add(PetEvent.DREAM_MURMUR)
+                mood == Mood.SCARED -> Unit
+                mood == Mood.GRUMPY -> events.add(PetEvent.GRUMBLE)
+                sinceLastWave < 3f -> {
+                    events.add(PetEvent.GREETED)
+                    stimulation = maxOf(stimulation + 0.35f, 0.7f).coerceAtMost(1f)
+                    // "Ah, é você!": reconhecer satisfaz a curiosidade, e a alegria vence.
+                    curiosity = min(curiosity, 0.3f)
+                    affection = min(1f, affection + 0.02f)
+                }
+                else -> {
+                    events.add(PetEvent.WAVED)
+                    curiosity = min(1f, curiosity + 0.2f)
+                }
+            }
+            sinceLastWave = if (sinceLastWave < 3f) 99f else 0f
+        }
+        // Esconde-esconde: mão cobrindo o topo; soltar é "achou!". Dormindo, não brinca.
+        if (!hidden && input.covered > HIDE_AFTER_SECONDS && !asleep && !input.faceDown && mood != Mood.SCARED) {
+            hidden = true
+            events.add(PetEvent.HIDDEN)
+        } else if (hidden && asleep) {
+            hidden = false
+        } else if (hidden && input.covered == 0f) {
+            hidden = false
+            events.add(PetEvent.FOUND)
+            stimulation = maxOf(stimulation + 0.45f, 0.8f).coerceAtMost(1f)
+        }
     }
 
     /**
@@ -148,6 +327,7 @@ class Brain {
         curiosity = min(curiosity, 0.3f)
         if (!forced) {
             stimulation = maxOf(stimulation, 0.6f)
+            stretch()
             return
         }
         if (stillDark) {
@@ -231,5 +411,10 @@ class Brain {
         stimulation = 0f
         fear = 0f
         annoyance = 0f
+    }
+
+    companion object {
+        /** Sensor coberto por mais que isso vira esconde-esconde; menos, é aceno. */
+        const val HIDE_AFTER_SECONDS = 1.5f
     }
 }

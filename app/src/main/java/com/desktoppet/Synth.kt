@@ -181,7 +181,13 @@ class Synth {
         Voice(620f, 420f, 0.2f, 0.2f, delay = 0.17f, vibratoHz = 8f, vibratoDepth = 0.03f, release = 0.1f),
     )
 
-    /** Relou no dedo. */
+    /** Mordeu o dedo: "nhac", estalo curto e um tom satisfeito subindo. */
+    fun chomp() = play(
+        Voice(560f, 300f, 0.06f, 0.26f, noise = 0.25f, attack = 0.003f),
+        Voice(320f, 440f, 0.1f, 0.18f, delay = 0.07f, secondHarmonic = 0.4f, release = 0.06f),
+    )
+
+        /** Relou no dedo. */
     fun touchBlip() = play(Voice(880f, 990f, 0.06f, 0.16f, attack = 0.004f))
 
     /** Resmungo de emburrado: grave, áspero, "hmpf". */
@@ -192,6 +198,68 @@ class Synth {
             Voice(pitch * 0.95f, pitch * 0.7f, 0.28f, 0.28f, delay = 0.2f, noise = 0.12f, secondHarmonic = 0.7f, vibratoHz = 9f, vibratoDepth = 0.04f),
         )
     }
+
+    /** Espreguiçar: sobe devagar e cai com vibrato leve. */
+    fun stretch() = play(
+        Voice(300f, 520f, 0.5f, 0.18f, secondHarmonic = 0.45f, attack = 0.2f, release = 0.1f),
+        Voice(520f, 260f, 0.6f, 0.17f, delay = 0.5f, vibratoHz = 5f, vibratoDepth = 0.025f, secondHarmonic = 0.45f, release = 0.3f),
+    )
+
+    /** Soluço: "hic" curtinho. */
+    fun hic() = play(Voice(700f, 950f, 0.05f, 0.2f, noise = 0.1f, attack = 0.002f, release = 0.03f))
+
+    /** Soluço curado: sopro de alívio descendo. */
+    fun relief() = play(Voice(500f, 300f, 0.4f, 0.16f, noise = 0.12f, attack = 0.05f, release = 0.25f))
+
+    /** Espirro: dois "a…" subindo e, depois de 0,9 s, o estouro com ruído. */
+    fun sneeze() = play(
+        Voice(350f, 500f, 0.25f, 0.13f, secondHarmonic = 0.4f, attack = 0.06f),
+        Voice(420f, 620f, 0.3f, 0.15f, delay = 0.38f, secondHarmonic = 0.4f, attack = 0.06f),
+        Voice(2200f, 900f, 0.14f, 0.34f, delay = 0.9f, noise = 0.6f, attack = 0.002f, release = 0.08f),
+    )
+
+    /** Tonto: "uooo" descendo com vibrato largo. */
+    fun dizzy() = play(Voice(520f, 260f, 1.1f, 0.2f, vibratoHz = 7f, vibratoDepth = 0.08f, secondHarmonic = 0.5f, release = 0.3f))
+
+    /** Murmúrio de sonho: babble grave e baixinho; agitado, um choramingo curto. */
+    fun dreamMurmur(restless: Boolean) {
+        if (restless) {
+            play(Voice(470f, 380f, 0.3f, 0.08f, vibratoHz = 5f, vibratoDepth = 0.03f, release = 0.15f))
+            return
+        }
+        val syllables = 1 + random.nextInt(3)
+        var at = 0f
+        val pitch = 220f + random.nextFloat() * 80f
+        repeat(syllables) {
+            val start = pitch * (0.9f + random.nextFloat() * 0.3f)
+            val length = 0.08f + random.nextFloat() * 0.1f
+            play(Voice(start, start * 0.85f, length, 0.07f, delay = at, vibratoHz = 6f, vibratoDepth = 0.02f, secondHarmonic = 0.5f))
+            at += length + 0.06f + random.nextFloat() * 0.1f
+        }
+    }
+
+    /** Viu um aceno: pio curto subindo. */
+    fun peep() = play(Voice(500f, 760f, 0.12f, 0.2f, secondHarmonic = 0.1f))
+
+    /** Dois acenos: dois pios, o segundo mais alto. */
+    fun greet() = play(
+        Voice(520f, 700f, 0.09f, 0.2f, secondHarmonic = 0.1f),
+        Voice(700f, 980f, 0.11f, 0.21f, delay = 0.13f, secondHarmonic = 0.1f),
+    )
+
+    /** Escondido: risadinha abafada. */
+    fun muffledGiggle() = play(
+        Voice(600f, 700f, 0.04f, 0.07f, secondHarmonic = 0f),
+        Voice(620f, 720f, 0.04f, 0.07f, delay = 0.08f, secondHarmonic = 0f),
+        Voice(640f, 740f, 0.04f, 0.06f, delay = 0.16f, secondHarmonic = 0f),
+    )
+
+    /** Achou!: três notas subindo rápido. */
+    fun found() = play(
+        Voice(600f, 620f, 0.07f, 0.24f),
+        Voice(800f, 820f, 0.07f, 0.24f, delay = 0.08f),
+        Voice(1100f, 1300f, 0.16f, 0.24f, delay = 0.16f, vibratoHz = 16f, vibratoDepth = 0.03f),
+    )
 
     // ---- geração ----
 

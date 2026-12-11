@@ -30,9 +30,15 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
 
     companion object {
         private const val FRAME_NANOS = 1_000_000_000L / 30
+        /** Humores em que o pet larga o dedo que tinha pegado. */
+        private val LATCH_REFUSING_MOODS = setOf(Mood.SCARED, Mood.GRUMPY, Mood.SLEEPY)
         /** Lado maior do buffer de render (270×480 em retrato no Moto G5). */
         private const val RENDER_LONG_SIDE = 480f
         private const val KIOSK_EXIT_HOLD_MS = 3000L
+        /** Passada sobre o sensor mais curta que o esconde-esconde conta como aceno. */
+        private const val WAVE_MAX_SECONDS = Brain.HIDE_AFTER_SECONDS
+        /** Piscadas do sensor separadas por menos que isso são a mesma passada de mão. */
+        private const val PASS_GAP_SECONDS = 0.35f
     }
 
     private val sensors = SensorHub(context)
@@ -142,6 +148,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
         private var touchStartedOnBody = false
         /** Interesse no dedo atual (-1..1); decai enquanto o dedo fica lá (habituação). */
         private var fingerInterest = 0f
+        private var pendingLatch = false
         private var pendingFingerInterest = 0f
         private var reactionDelay = 0f
         private var wasCharging = false
@@ -156,6 +163,19 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
         private val turnTimes = ArrayDeque<Float>()
         private var clock = 0f
         private var playCooldown = 2f
+        private var pendingGulps = 0
+        /** Giro recente (rad), decai em ~2 s. */
+        private var spinWindow = 0f
+        // Proximidade: aceno = perto→longe rápido; coberto = segundos perto.
+        /** Passada aberta: perto agora, ou longe há menos de [PASS_GAP_SECONDS]. */
+        private var passOpen = false
+        private var farGapSeconds = 0f
+        private var nearSeconds = 0f
+        private var sinceUncovered = 99f
+        // Luz acendendo de repente (para o espirro).
+        private var dimLux = 0f
+        private var sinceDim = 99f
+        private var lightBurstFired = false
 
         private var logCountdown = 2f
         private var maxShake = 0f
@@ -203,6 +223,8 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
 
             brainInput.wallHit = pendingWallHit
             pendingWallHit = 0f
+            brainInput.gulps = pendingGulps
+            pendingGulps = 0
             brainInput.playing = organism.playing != null
             brain.update(dt, brainInput)
             brainInput.catches = 0
@@ -211,7 +233,11 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             look.approach(brain.mood, if (brain.hungry) 1f else 0f, dt)
             updateAbsorption(dt)
             updatePlay(dt)
+            updateHiding(dt)
+            bodyInput.dreaming = brain.dreaming
+            bodyInput.restlessDream = brain.restlessDream
             organism.update(dt, look, bodyInput)
+            look.flicker = organism.glowOffset
             readBodyEvents()
 
             maxShake = max(maxShake, brainInput.shake)
@@ -243,7 +269,12 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 if (!organism.selfPropelled) pendingWallHit = max(pendingWallHit, strength)
             }
             organism.wallImpact = 0f
+            if (organism.sneezes > 0) {
+                haptics.impact(0.6f)
+                organism.sneezes = 0
+            }
             if (organism.absorptions > 0) {
+                pendingGulps += organism.absorptions
                 synth.gulp()
                 haptics.tick()
                 look.brightness += 0.25f
@@ -255,6 +286,12 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 haptics.tick()
                 brainInput.catches += organism.catches
                 organism.catches = 0
+            }
+            if (organism.bites > 0) {
+                synth.chomp()
+                haptics.impact(0.35f)
+                brainInput.catches += organism.bites
+                organism.bites = 0
             }
             if (organism.fingerTouches > 0) {
                 synth.touchBlip()
@@ -293,7 +330,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 organism.stopPlay()
                 return
             }
-            if (organism.playing == null && brain.mood == Mood.CURIOUS) {
+            if (organism.playing == null && brain.mood == Mood.CURIOUS && !organism.busy) {
                 playCooldown -= dt
                 if (playCooldown <= 0f) {
                     val chance = random.nextFloat()
@@ -301,6 +338,15 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                     playCooldown = 1f + random.nextFloat() * 2f
                 }
             }
+        }
+
+        /** Escondido atrás da mão: às vezes deixa escapar uma risadinha; sai quando o cérebro decide. */
+        private fun updateHiding(dt: Float) {
+            if (!brain.hidden) {
+                organism.endHide()
+                return
+            }
+            if (random.nextFloat() < dt * 0.15f) synth.muffledGiggle()
         }
 
         private fun readSensors(dt: Float) {
@@ -320,6 +366,10 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             brainInput.tilt = hypot(screenGravity[0] - tiltBaselineX, screenGravity[1] - tiltBaselineY)
 
             detectTurn(dt)
+            spinWindow = spinWindow * exp(-dt / 2f) + sensors.takeRotation()
+            brainInput.spin = spinWindow
+            brainInput.faceDown = sensors.gravityZ < -7f
+            readProximity(dt)
 
             val shake = sensors.takeShakePeak()
             brainInput.shake = shake
@@ -331,7 +381,10 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
 
             // Escuridão: luz baixa por mais de 6 s induz o sono.
             val lux = sensors.lux
-            darkSeconds = if (!lux.isNaN() && lux < 4f) darkSeconds + dt else 0f
+            // Mão sobre o topo (esconde-esconde) não conta como noite nos primeiros 20 s.
+            val handOverSensor = sensors.near && nearSeconds < 20f && !brainInput.faceDown
+            if (!handOverSensor) darkSeconds = if (!lux.isNaN() && lux < 4f) darkSeconds + dt else 0f
+            detectLightBurst(dt, lux)
             val darkTarget = if (darkSeconds > 6f) 1f else 0f
             darkness += (darkTarget - darkness) * (1f - exp(-dt / 2f))
             brainInput.darkness = darkness
@@ -347,6 +400,52 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
         }
 
         /**
+         * Uma passada: o sensor pisca perto/longe enquanto os dedos passam, então só fecha a
+         * passada depois de [PASS_GAP_SECONDS] longe. Mais curta que o esconde-esconde (1,5 s) = aceno.
+         * Coberto: segundos com ele perto na passada atual. Cada passada vai para o log.
+         */
+        private fun readProximity(dt: Float) {
+            brainInput.waves = 0
+            val near = sensors.near && !brainInput.faceDown
+            sinceUncovered += dt
+            if (near) {
+                if (!passOpen) Log.i(SensorHub.TAG, "proximidade: perto")
+                passOpen = true
+                farGapSeconds = 0f
+                nearSeconds += dt
+            } else if (passOpen) {
+                farGapSeconds += dt
+                if (farGapSeconds >= PASS_GAP_SECONDS) {
+                    passOpen = false
+                    val wave = nearSeconds < WAVE_MAX_SECONDS
+                    if (wave) brainInput.waves = 1
+                    sinceUncovered = 0f
+                    Log.i(SensorHub.TAG, "proximidade: longe depois de %.2fs%s".format(nearSeconds, if (wave) " (aceno)" else ""))
+                    nearSeconds = 0f
+                }
+            }
+            brainInput.covered = nearSeconds
+        }
+
+        /** Luz que acende de repente (escuro → 10× mais claro em ~1 s); a mão saindo do sensor não conta. */
+        private fun detectLightBurst(dt: Float, lux: Float) {
+            brainInput.lightBurst = false
+            if (lux.isNaN()) return
+            if (lux < 10f) {
+                dimLux = lux
+                sinceDim = 0f
+                lightBurstFired = false
+                return
+            }
+            sinceDim += dt
+            val handJustLeft = sensors.near || sinceUncovered < 1.5f
+            if (!lightBurstFired && sinceDim < 1f && lux > max(50f, dimLux * 10f) && !handJustLeft) {
+                lightBurstFired = true
+                brainInput.lightBurst = true
+            }
+        }
+
+        /**
          * A tela não gira; o pet percebe a virada pela gravidade. Só conta quando o aparelho está
          * em pé (não deitado na mesa) e já perto do novo lado, para não oscilar na diagonal.
          */
@@ -355,6 +454,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             brainInput.turned = false
             while (turnTimes.isNotEmpty() && clock - turnTimes.first() > 60f) turnTimes.removeFirst()
             brainInput.recentTurns = turnTimes.size
+            brainInput.fastTurns = turnTimes.count { clock - it < 10f }
             val gravityX = screenGravity[0]
             val gravityY = screenGravity[1]
             if (hypot(gravityX, gravityY) < 2.5f) return
@@ -368,6 +468,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 turnTimes.addLast(clock)
                 brainInput.turned = true
                 brainInput.recentTurns = turnTimes.size
+                brainInput.fastTurns = turnTimes.count { clock - it < 10f }
             }
         }
 
@@ -381,6 +482,8 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 touchStartedOnBody = organism.contains(snapshot.startX / scale, snapshot.startY / scale)
                 brainInput.touchStartedAway = !touchStartedOnBody
                 pendingFingerInterest = initialFingerInterest()
+                pendingLatch = !touchStartedOnBody && pendingFingerInterest > 0f &&
+                    random.nextFloat() < latchChance()
                 fingerInterest = 0f
                 reactionDelay = 0.4f + 0.8f * random.nextFloat()
                 stillSeconds = 0f
@@ -390,7 +493,13 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 // Reage (se reagir) só depois de um instante, e perde o interesse rápido.
                 if (reactionDelay > 0f) {
                     reactionDelay -= dt
-                    if (reactionDelay <= 0f) fingerInterest = pendingFingerInterest
+                    if (reactionDelay <= 0f) {
+                        fingerInterest = pendingFingerInterest
+                        if (pendingLatch && !organism.busy) {
+                            organism.latchOnto()
+                            synth.hup()
+                        }
+                    }
                 }
                 fingerInterest *= exp(-dt / 2f)
                 when (brain.mood) {
@@ -402,6 +511,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
             } else {
                 fingerInterest = 0f
             }
+            if (organism.latching && brain.mood in LATCH_REFUSING_MOODS) organism.releaseLatch()
             bodyInput.touching = snapshot.down
             bodyInput.touchX = x
             bodyInput.touchY = y
@@ -457,7 +567,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
         /** Toque rápido longe do corpo: brincadeira de pegar. Dormindo, com medo ou emburrado, não. */
         private fun reactToTapAway(tapX: Float, tapY: Float) {
             when (brain.mood) {
-                Mood.CALM, Mood.HAPPY, Mood.CURIOUS -> {
+                Mood.CALM, Mood.HAPPY, Mood.CURIOUS -> if (!organism.busy) {
                     organism.stopPlay()
                     organism.pounce(tapX, tapY)
                     synth.hup()
@@ -465,6 +575,14 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 Mood.GRUMPY -> if (random.nextFloat() < 0.3f) synth.grumble()
                 Mood.SCARED, Mood.SLEEPY -> Unit
             }
+        }
+
+        /** Dedo parado longe e o pet interessado: chance de ir pegá-lo (morder e ficar embaixo) em vez de só esticar o braço. */
+        private fun latchChance(): Float = when (brain.mood) {
+            Mood.HAPPY -> 0.5f
+            Mood.CURIOUS -> 0.35f
+            Mood.CALM -> 0.25f
+            else -> 0f
         }
 
         /**
@@ -485,6 +603,7 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
 
         private fun react() {
             for (event in brain.events) {
+                if (event.ordinal >= PetEvent.STRETCH.ordinal) Log.i(SensorHub.TAG, "gesto: $event (humor ${brain.mood})")
                 when (event) {
                     PetEvent.ENTER_HAPPY -> { synth.chirp(); organism.kick(0.8f) }
                     PetEvent.ENTER_CURIOUS -> synth.curiousHum()
@@ -498,6 +617,16 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                     PetEvent.WAKE -> { synth.wake(); organism.kick(0.5f) }
                     PetEvent.IDLE_BABBLE -> { synth.babble(); organism.kick(0.4f) }
                     PetEvent.PLEA -> { synth.plea(); haptics.heartbeat() }
+                    PetEvent.STRETCH -> { organism.perform(Gesture.STRETCH); synth.stretch() }
+                    PetEvent.DREAM_MURMUR -> synth.dreamMurmur(brain.restlessDream)
+                    PetEvent.HICCUP -> { organism.perform(Gesture.HICCUP); synth.hic(); haptics.tick() }
+                    PetEvent.HICCUP_CURED -> synth.relief()
+                    PetEvent.SNEEZE -> { organism.perform(Gesture.SNEEZE); synth.sneeze() }
+                    PetEvent.DIZZY -> { organism.perform(Gesture.DIZZY); synth.dizzy() }
+                    PetEvent.WAVED -> { organism.perform(Gesture.PEEK); synth.peep() }
+                    PetEvent.GREETED -> { organism.perform(Gesture.PEEK); synth.greet(); organism.kick(0.6f) }
+                    PetEvent.HIDDEN -> organism.perform(Gesture.HIDE)
+                    PetEvent.FOUND -> { organism.endHide(); synth.found(); organism.kick(1f); haptics.tick() }
                 }
             }
         }
@@ -534,6 +663,12 @@ class PetView(context: Context, private val onExitKioskGesture: () -> Unit) :
                 brain.energy, brain.curiosity, brain.stimulation, brain.affection, brain.fear, brain.annoyance)
             lines += "tédio %.0fs  brincando %s  lado %d  viradas/min %d".format(
                 brain.boredSeconds, organism.playing ?: "—", facing, brainInput.recentTurns)
+            lines += "gesto %s  sonho %s  soluços %d  tonto %.1fs  escondido %s".format(
+                organism.gesture ?: "—", if (brain.dreaming) (if (brain.restlessDream) "agitado" else "doce") else "—",
+                brain.hiccupsLeft, brain.dizzySeconds.coerceAtLeast(0f), brain.hidden)
+            lines += "proximidade %s (%s) coberto %.1fs  giro %.1f rad  susto recente %.2f".format(
+                if (sensors.hasProximity) (if (sensors.near) "perto" else "longe") else "—",
+                if (sensors.hasGyroscope) "giroscópio" else "sem giroscópio", nearSeconds, spinWindow, brain.recentFright)
             lines += "bateria %.0f%% %s  fome=%s".format(
                 sensors.battery * 100, if (sensors.charging) "carregando" else "", brain.hungry)
             lines += "luz %s lux  escuro %.2f".format(if (sensors.lux.isNaN()) "—" else "%.0f".format(sensors.lux), darkness)

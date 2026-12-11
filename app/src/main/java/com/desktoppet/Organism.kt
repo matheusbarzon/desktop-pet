@@ -26,10 +26,17 @@ class BodyInput {
      * Negativo: recua. Zero: ignora.
      */
     var attraction = 0f
+
+    /** Sonhando (dormindo): tremeluz; agitado, treme e dá espasmos. */
+    var dreaming = false
+    var restlessDream = false
 }
 
 /** Brincadeiras que o pet faz sozinho quando está entediado. */
 enum class Play { ORBIT, TOSS, ROAM }
+
+/** Gestos curtos do corpo, disparados pelo cérebro. */
+enum class Gesture { STRETCH, HICCUP, SNEEZE, DIZZY, PEEK, HIDE }
 
 /**
  * Corpo do organismo: um centro com física de mola, lobos presos a até três núcleos
@@ -60,6 +67,10 @@ class Organism(seed: Long = 1L) {
     var catches = 0
     /** Vezes que o pseudópode relou no dedo, zerado por quem lê. */
     var fingerTouches = 0
+    /** Espirros que estouraram ("tchim"), zerado por quem lê. */
+    var sneezes = 0
+    /** Mordidas no dedo ("nhac"), zerado por quem lê. */
+    var bites = 0
 
     private var time = 0f
     private var breathPhase = 0f
@@ -100,6 +111,14 @@ class Organism(seed: Long = 1L) {
     private var reachTipX = 0f
     private var reachTipY = 0f
     private var touchedCurrentFinger = false
+    /** 0..1: o pseudópode está acenando (olhar para cima), mais grosso e mexendo. */
+    private var reachWiggle = 0f
+    private var reachSwayPhase = 0f
+
+    // ---- pegar o dedo: vai para baixo dele, morde e fica lá até soltar ----
+    var latching = false; private set
+    private var latchBitten = false
+    private var biteTime = 10f
 
     // ---- bote: vai rápido até um ponto e estica o pseudópode para pegá-lo ----
     private var grabX = 0f
@@ -124,6 +143,31 @@ class Organism(seed: Long = 1L) {
     private var tossDirectionY = 0f
     private var tossPhase = 0
     private var roamStops = 0
+
+    // ---- gestos ----
+    var gesture: Gesture? = null; private set
+    private var gestureTime = 0f
+    private var gestureDuration = 0f
+    private var gestureMarked = false
+    /** Esticar ao longo do eixo da gravidade e no perpendicular (1 = normal). */
+    private var stretchAlong = 1f
+    private var stretchAcross = 1f
+    private var gestureScale = 1f
+    private var gestureOffsetX = 0f
+    private var gestureOffsetY = 0f
+    private var extraWobble = 0f
+    private var spinOffset = 0f
+    /** Espinhos do espirro: saltam de uma vez e recolhem devagar, sem tremer. */
+    var sneezeSpikes = 0f; private set
+    /** 0..1: quanto está encolhido e escondido. */
+    private var hideAmount = 0f
+    /** 0..1: quanto está sonhando (suavizado). */
+    private var dreamAmount = 0f
+    private var restlessDream = false
+    /** Brilho extra relativo deste quadro (sonho, espirro); a View copia para [Look.flicker]. */
+    var glowOffset = 0f; private set
+    /** Fazendo um gesto: não começa bote nem brincadeira. */
+    val busy get() = gesture != null || latching
 
     // ---- satélites ----
     private val satelliteCount = 4
@@ -285,6 +329,51 @@ class Organism(seed: Long = 1L) {
         excursionStiffness = 2.5f
     }
 
+    /**
+     * Começa um gesto. Outro gesto em andamento só é interrompido por espirro ou esconder;
+     * repetir o mesmo gesto (soluço) recomeça.
+     */
+    fun perform(kind: Gesture) {
+        val current = gesture
+        if (current != null && current != kind && kind != Gesture.SNEEZE && kind != Gesture.HIDE) return
+        stopPlay()
+        gesture = kind
+        gestureTime = 0f
+        gestureMarked = false
+        gestureDuration = when (kind) {
+            Gesture.STRETCH -> 1.8f
+            Gesture.HICCUP -> 0.35f
+            Gesture.SNEEZE -> 1.5f
+            Gesture.DIZZY -> 5f
+            Gesture.PEEK -> 1.4f
+            Gesture.HIDE -> Float.MAX_VALUE
+        }
+        if (kind == Gesture.HICCUP) {
+            // Pulinho contra a gravidade.
+            velocityX -= downX * bodyRadius * 3.5f
+            velocityY -= downY * bodyRadius * 3.5f
+            kick(0.5f)
+        }
+    }
+
+    /** O sensor foi descoberto (ou dormiu escondido): sai do esconderijo. */
+    fun endHide() {
+        if (gesture == Gesture.HIDE) gesture = null
+    }
+
+    /** Dedo parado longe: vai até ele, morde e fica embaixo enquanto o dedo estiver na tela. */
+    fun latchOnto() {
+        if (latching) return
+        stopPlay()
+        latching = true
+        latchBitten = false
+        kick(0.4f)
+    }
+
+    fun releaseLatch() {
+        latching = false
+    }
+
     /** Tremor rápido da superfície (som, mudança de humor). */
     fun kick(amount: Float) { pulse = min(1.5f, pulse + amount) }
 
@@ -301,6 +390,7 @@ class Organism(seed: Long = 1L) {
 
         updateGravity(dt, input)
         updatePlay(dt)
+        updateGesture(dt, input)
         updateCenter(dt, look, input)
         updateLobes(dt, look)
         updateReach(dt, input)
@@ -334,6 +424,95 @@ class Organism(seed: Long = 1L) {
         if (playTime >= playDuration) stopPlay()
     }
 
+    /** Envelope que sobe e desce (meio seno) entre [start] e [end]; zero fora. */
+    private fun bump(t: Float, start: Float, end: Float): Float =
+        if (t <= start || t >= end) 0f else sin(PI.toFloat() * (t - start) / (end - start))
+
+    private fun updateGesture(dt: Float, input: BodyInput) {
+        stretchAlong = 1f; stretchAcross = 1f; gestureScale = 1f
+        gestureOffsetX = 0f; gestureOffsetY = 0f; extraWobble = 0f
+        var gestureGlow = 0f
+        sneezeSpikes *= exp(-dt / 1.2f)
+        hideAmount += ((if (gesture == Gesture.HIDE) 1f else 0f) - hideAmount) * (1f - exp(-dt / 0.4f))
+        dreamAmount += ((if (input.dreaming) 1f else 0f) - dreamAmount) * (1f - exp(-dt / 1.5f))
+        if (input.dreaming) restlessDream = input.restlessDream
+
+        val radius = bodyRadius
+        val kind = gesture
+        if (kind != null) {
+            gestureTime += dt
+            when (kind) {
+                Gesture.STRETCH -> {
+                    val t = gestureTime / gestureDuration
+                    // Primeiro estica para cima, depois alarga, e termina com um tremidinho.
+                    val up = bump(t, 0f, 0.6f)
+                    stretchAlong = 1f + 0.45f * up
+                    stretchAcross = 1f - 0.2f * up + 0.3f * bump(t, 0.5f, 0.9f)
+                    gestureOffsetX = -downX * radius * 0.3f * up
+                    gestureOffsetY = -downY * radius * 0.3f * up
+                    if (t > 0.88f && !gestureMarked) { gestureMarked = true; kick(0.45f) }
+                }
+                Gesture.HICCUP -> gestureScale = 1f + 0.06f * bump(gestureTime, 0f, gestureDuration)
+                Gesture.SNEEZE -> {
+                    val windup = 0.9f
+                    if (gestureTime < windup) {
+                        // Puxa o ar: incha e brilha, cada vez mais.
+                        val inhale = gestureTime / windup
+                        val eased = inhale * inhale * (3f - 2f * inhale)
+                        gestureScale = 1f + 0.12f * eased
+                        gestureGlow = 0.25f * eased
+                    } else {
+                        if (!gestureMarked) { gestureMarked = true; sneezeBurst() }
+                        gestureScale = 1f - 0.06f * bump(gestureTime, windup, gestureDuration)
+                    }
+                }
+                Gesture.DIZZY -> {
+                    val remaining = 1f - gestureTime / gestureDuration
+                    spinOffset += 7f * remaining * dt
+                    extraWobble = 0.18f * remaining
+                    gestureOffsetX = cos(spinOffset * 0.6f) * radius * 0.35f * remaining
+                    gestureOffsetY = sin(spinOffset * 0.6f) * radius * 0.35f * remaining
+                }
+                Gesture.PEEK -> {
+                    // Inclina para o topo, onde fica o sensor.
+                    gestureOffsetY = -radius * 0.6f * bump(gestureTime, 0f, gestureDuration)
+                }
+                Gesture.HIDE -> Unit
+            }
+            if (gestureTime >= gestureDuration) gesture = null
+        }
+        gestureScale *= 1f - 0.25f * hideAmount
+        biteTime += dt
+        gestureScale *= 1f + 0.14f * bump(biteTime, 0f, 0.12f) - 0.16f * bump(biteTime, 0.12f, 0.32f)
+
+        // Sonho: o núcleo tremeluz devagar; agitado, espasmos de vez em quando.
+        if (dreamAmount > 0.01f) {
+            gestureGlow += 0.18f * dreamAmount * (0.5f + 0.5f * sin(time * 1.3f))
+            if (restlessDream && random.nextFloat() < dt * 0.6f * dreamAmount) kick(0.25f)
+        }
+        glowOffset = gestureGlow
+    }
+
+    /** "Tchim!": espinhos saltam, o corpo recua de lado e uma gota sai voando. */
+    private fun sneezeBurst() {
+        val radius = bodyRadius
+        sneezeSpikes = 1f
+        val side = if (random.nextBoolean()) 1f else -1f
+        velocityX += -downY * side * radius * 6f
+        velocityY += downX * side * radius * 6f
+        val drop = nearestSatellite(exclude = absorbingSatellite)
+        if (drop >= 0) {
+            val dx = satelliteX[drop] - centerX
+            val dy = satelliteY[drop] - centerY
+            val distance = max(1f, hypot(dx, dy))
+            satelliteVelocityX[drop] = dx / distance * radius * 8f
+            satelliteVelocityY[drop] = dy / distance * radius * 8f
+            satelliteFlying[drop] = true
+        }
+        kick(1f)
+        sneezes++
+    }
+
     private fun updateGravity(dt: Float, input: BodyInput) {
         if (!input.hasGravity) {
             tiltX = 0f; tiltY = 0f; downX = 0f; downY = 1f
@@ -360,8 +539,9 @@ class Organism(seed: Long = 1L) {
         val reachY = height / 2 - radius * 0.85f
         val floorX = width / 2 + downX * reachX
         val floorY = height / 2 + downY * reachY
-        val homeX = floatX + (floorX - floatX) * look.squash
-        val homeY = floatY + (floorY - floatY) * look.squash
+        val sink = max(look.squash, 0.8f * hideAmount)
+        val homeX = floatX + (floorX - floatX) * sink + gestureOffsetX
+        val homeY = floatY + (floorY - floatY) * sink + gestureOffsetY
 
         // Dedo: só recua (interesse negativo); para alcançar, usa o pseudópode sem sair do lugar.
         var leanX = 0f
@@ -387,6 +567,22 @@ class Organism(seed: Long = 1L) {
             stiffness = excursionStiffness
             damping = max(damping, 1.3f * sqrt(stiffness))
         }
+        if (latching && !input.touching) latching = false
+        if (latching) {
+            // Fica embaixo do dedo (sem sair da tela); morde ao chegar.
+            val margin = radius * 1.05f
+            targetX = input.touchX.coerceIn(margin, width - margin)
+            targetY = input.touchY.coerceIn(margin, height - margin)
+            stiffness = if (latchBitten) 18f else 11f
+            damping = max(damping, 1.3f * sqrt(stiffness))
+            selfPropelledTimeLeft = 0.6f
+            if (!latchBitten && hypot(targetX - centerX, targetY - centerY) < radius * 0.6f) {
+                latchBitten = true
+                biteTime = 0f
+                bites++
+                kick(0.8f)
+            }
+        }
         var forceX = (targetX - centerX) * stiffness
         var forceY = (targetY - centerY) * stiffness
         val tiltGain = radius * 0.9f
@@ -398,8 +594,9 @@ class Organism(seed: Long = 1L) {
         centerX += velocityX * dt
         centerY += velocityY * dt
 
-        // Tremor do medo.
-        val trembling = look.agitation * radius * 0.06f
+        // Tremor do medo (e do sonho agitado).
+        val trembling = look.agitation * radius * 0.06f +
+            (if (restlessDream) dreamAmount * radius * 0.015f else 0f)
         tremorX = (random.nextFloat() * 2f - 1f) * trembling
         tremorY = (random.nextFloat() * 2f - 1f) * trembling
 
@@ -445,19 +642,23 @@ class Organism(seed: Long = 1L) {
         val damping = 8f
         for (i in 0 until lobeCount) {
             val nucleus = i % nucleusCount
-            val angle = i * (2f * PI.toFloat() / lobeCount) +
-                look.wobble * 0.7f * sin(time * lobeAngleFreq[i] + lobePhase[i])
+            val wobble = look.wobble + extraWobble
+            val angle = i * (2f * PI.toFloat() / lobeCount) + spinOffset +
+                wobble * 0.7f * sin(time * lobeAngleFreq[i] + lobePhase[i])
             val distance = radius * 0.9f * (1f - 0.55f * split) *
-                (1f + look.wobble * 1.3f * sin(time * lobeDistFreq[i] + lobePhase[i] * 1.7f) +
+                (1f + wobble * 1.3f * sin(time * lobeDistFreq[i] + lobePhase[i] * 1.7f) +
                     pulse * 0.25f * sin(time * 31f + i * 2.1f))
             var offsetX = cos(angle) * distance
             var offsetY = sin(angle) * distance
-            // Achatamento do sono: encolhe no eixo da gravidade, alarga no perpendicular.
-            if (look.squash > 0.001f) {
+            // Achatamento do sono (encolhe no eixo da gravidade, alarga no perpendicular)
+            // e esticadas dos gestos.
+            val alongScale = (1f - 0.6f * look.squash) * stretchAlong
+            val acrossScale = (1f + 0.75f * look.squash) * stretchAcross
+            if (abs(alongScale - 1f) > 0.001f || abs(acrossScale - 1f) > 0.001f) {
                 val along = offsetX * downX + offsetY * downY
                 val across = offsetX * perpX + offsetY * perpY
-                val squashedAlong = along * (1f - 0.6f * look.squash)
-                val widenedAcross = across * (1f + 0.75f * look.squash)
+                val squashedAlong = along * alongScale
+                val widenedAcross = across * acrossScale
                 offsetX = downX * squashedAlong + perpX * widenedAcross
                 offsetY = downY * squashedAlong + perpY * widenedAcross
             }
@@ -476,6 +677,7 @@ class Organism(seed: Long = 1L) {
         val wantsFinger = input.touching && fingerAway && input.attraction > 0.05f
         var target = 0f
         var tau = 0.5f
+        var wiggleTarget = 0f
         when {
             grabTimeLeft > 0f -> {
                 grabTimeLeft -= dt
@@ -495,8 +697,16 @@ class Organism(seed: Long = 1L) {
                 reachTargetX = satelliteX[playSatellite]; reachTargetY = satelliteY[playSatellite]
                 target = 0.7f; tau = 0.3f
             }
+            gesture == Gesture.PEEK && gestureTime < gestureDuration * 0.75f -> {
+                // Estica até o sensor de proximidade, no topo da tela.
+                reachTargetX = width * 0.5f; reachTargetY = 0f
+                target = 1f; tau = 0.25f
+                wiggleTarget = 1f
+            }
         }
         reachAmount += (target - reachAmount) * (1f - exp(-dt / tau))
+        reachWiggle += (wiggleTarget - reachWiggle) * (1f - exp(-dt / 0.2f))
+        reachSwayPhase += dt * (3.1f + 6f * reachWiggle)
 
         // Ponta do pseudópode, para saber se alcançou o alvo.
         val dx = reachTargetX - centerX
@@ -575,9 +785,14 @@ class Organism(seed: Long = 1L) {
                 // Dormindo, as gotas descem devagar para a base.
                 wantX += downX * radius * 0.25f * look.squash
                 wantY += downY * radius * 0.25f * look.squash
-                // Limites suaves: não colam no corpo nem se perdem longe dele.
-                val tooNear = radius * 1.6f
-                val tooFar = radius * 3.4f
+                // Sonhando, giram de leve em volta do corpo.
+                if (dreamAmount > 0.01f) {
+                    wantX += -dy / distance * radius * 0.3f * dreamAmount
+                    wantY += dx / distance * radius * 0.3f * dreamAmount
+                }
+                // Limites suaves: não colam no corpo nem se perdem longe dele (escondido, chegam perto).
+                val tooNear = radius * (1.6f - 0.4f * hideAmount)
+                val tooFar = radius * (3.4f - 1.4f * hideAmount)
                 if (distance < tooNear) {
                     val push = (tooNear - distance) / tooNear * radius * 1.2f
                     wantX += dx / distance * push; wantY += dy / distance * push
@@ -614,7 +829,7 @@ class Organism(seed: Long = 1L) {
     fun emit(balls: Balls, look: Look, voiceLevel: Float) {
         balls.clear()
         val radius = bodyRadius * (1f - 0.22f * look.agitation)
-        val breathScale = 1f + look.breathDepth * breath + voiceLevel * 0.08f
+        val breathScale = (1f + look.breathDepth * breath + voiceLevel * 0.08f) * gestureScale
         val split = look.split
 
         // Núcleos: com split = 0 os três coincidem e somam o campo de uma bola só.
@@ -636,18 +851,30 @@ class Organism(seed: Long = 1L) {
             val length = reachLength(dist)
             val dirX = dx / dist
             val dirY = dy / dist
-            val sway = sin(time * 3.1f) * radius * 0.08f
+            // Balanço lateral; acenando, mais forte e com a ponta atrasada (ondula).
+            val swayAmplitude = radius * (0.08f + 0.16f * reachWiggle)
+            val thickness = 1f + 0.2f * reachWiggle
             for (k in reachSegmentPosition.indices) {
-                val along = length * reachSegmentPosition[k]
+                val position = reachSegmentPosition[k]
+                val along = length * position
+                val sway = sin(reachSwayPhase - position * 1.6f * reachWiggle) * swayAmplitude * position
                 balls.add(
-                    centerX + dirX * along - dirY * sway * reachSegmentPosition[k],
-                    centerY + dirY * along + dirX * sway * reachSegmentPosition[k],
-                    radius * reachSegmentSize[k] * (0.6f + 0.4f * reachAmount),
+                    centerX + dirX * along - dirY * sway,
+                    centerY + dirY * along + dirX * sway,
+                    radius * reachSegmentSize[k] * (0.6f + 0.4f * reachAmount) * thickness,
                 )
             }
         }
 
-        if (look.agitation > 0.02f) {
+        if (sneezeSpikes > look.agitation && sneezeSpikes > 0.02f) {
+            // Espinhos do espirro: fixos, só recolhem.
+            val spikeRadius = radius * 0.17f * sqrt(sneezeSpikes)
+            for (s in 0 until spikeCount) {
+                val angle = s * (2f * PI.toFloat() / spikeCount)
+                val distance = radius * (0.72f + 0.45f * sneezeSpikes)
+                balls.add(centerX + cos(angle) * distance, centerY + sin(angle) * distance, spikeRadius)
+            }
+        } else if (look.agitation > 0.02f) {
             val spikeRadius = radius * 0.17f * sqrt(look.agitation)
             for (s in 0 until spikeCount) {
                 val angle = s * (2f * PI.toFloat() / spikeCount) + sin(time * 2f + spikePhase[s]) * 0.15f

@@ -27,12 +27,16 @@ class SensorHub(context: Context) : SensorEventListener {
     private val gravitySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
     private val linearSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
     private val lightSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
+    private val proximitySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+    private val gyroscope: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
     /** Sem os sensores de fusão, gravidade e sacudida saem do acelerômetro filtrado. */
     private val useFusion = gravitySensor != null && linearSensor != null
 
     val hasGravity get() = useFusion || accelerometer != null
     val hasLightSensor get() = lightSensor != null
+    val hasProximity get() = proximitySensor != null
+    val hasGyroscope get() = gyroscope != null
     val source get() = if (useFusion) "gravity + linear_acceleration" else "acelerômetro filtrado"
 
     // Gravidade nos eixos do aparelho (retrato natural: x direita, y cima), como o acelerômetro
@@ -41,6 +45,8 @@ class SensorHub(context: Context) : SensorEventListener {
     @Volatile var gravityY = 9.81f; private set
     @Volatile var gravityZ = 0f; private set
     @Volatile var lux = Float.NaN; private set
+    /** Algo perto do sensor de proximidade (mão sobre o topo do aparelho). */
+    @Volatile var near = false; private set
     @Volatile var battery = 1f; private set
     @Volatile var charging = false; private set
     /** Rotação da tela (Surface.ROTATION_*), atualizada pela View quando a superfície muda. */
@@ -48,6 +54,9 @@ class SensorHub(context: Context) : SensorEventListener {
 
     private val shakeLock = Any()
     private var shakePeak = 0f
+    private val rotationLock = Any()
+    private var rotationSum = 0f
+    private var lastGyroNanos = 0L
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = readBattery(intent)
@@ -61,6 +70,9 @@ class SensorHub(context: Context) : SensorEventListener {
             accelerometer?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         }
         lightSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        proximitySensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        lastGyroNanos = 0L
         appContext.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::readBattery)
     }
 
@@ -71,6 +83,9 @@ class SensorHub(context: Context) : SensorEventListener {
 
     /** Maior aceleração sem a gravidade desde a última leitura (m/s²). */
     fun takeShakePeak(): Float = synchronized(shakeLock) { shakePeak.also { shakePeak = 0f } }
+
+    /** Quanto o aparelho girou (rad, qualquer eixo) desde a última leitura. */
+    fun takeRotation(): Float = synchronized(rotationLock) { rotationSum.also { rotationSum = 0f } }
 
     /**
      * Gravidade em coordenadas de tela (x direita, y baixo), já considerando a rotação.
@@ -106,6 +121,17 @@ class SensorHub(context: Context) : SensorEventListener {
                 recordShake(x - gravityX, y - gravityY, z - gravityZ)
             }
             Sensor.TYPE_LIGHT -> lux = event.values[0]
+            Sensor.TYPE_PROXIMITY -> near = event.values[0] < event.sensor.maximumRange
+            Sensor.TYPE_GYROSCOPE -> {
+                val previous = lastGyroNanos
+                lastGyroNanos = event.timestamp
+                if (previous == 0L) return
+                val dt = ((event.timestamp - previous) / 1e9f).coerceIn(0f, 0.1f)
+                val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
+                val speed = sqrt(x * x + y * y + z * z)
+                // Ignora o ruído de repouso: só conta giro de verdade.
+                if (speed > 0.6f) synchronized(rotationLock) { rotationSum += speed * dt }
+            }
         }
     }
 
@@ -132,7 +158,7 @@ class SensorHub(context: Context) : SensorEventListener {
         Log.i(TAG, "Sensores disponíveis:")
         describeAllSensors().forEach { Log.i(TAG, "  $it") }
         Log.i(TAG, "Movimento: $source · luz=$hasLightSensor " +
-            "giroscópio=${sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null}")
+            "giroscópio=$hasGyroscope proximidade=$hasProximity")
     }
 
     companion object { const val TAG = "DesktopPet" }

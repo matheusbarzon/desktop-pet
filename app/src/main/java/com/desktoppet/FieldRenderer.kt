@@ -166,7 +166,7 @@ class FieldRenderer(threads: Int = 3) : AutoCloseable {
 
     private fun buildLut(look: Look) {
         val hunger = look.hunger
-        val brightness = look.brightness * (1f - 0.35f * hunger)
+        val brightness = look.brightness * (1f + look.flicker) * (1f - 0.35f * hunger)
         val antialiasWidth = 0.07f
         val edgeStart = 1f - antialiasWidth
         glowColor(look, edgeStart, brightness, glowAtEdge)
